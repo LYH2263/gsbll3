@@ -1,16 +1,21 @@
 <script setup>
-import { ref, onMounted, onUnmounted, computed, watch } from 'vue';
+import { ref, onMounted, computed, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { getExam, getExamQuestions, submitExam, getSubmission, recordCheating } from '@/api';
+import { getExam, getExamQuestions, getSubmission } from '@/api';
 import { useAuthStore } from '@/stores/auth';
 import { useConfigStore } from '@/stores/config';
-import { message, Modal, notification } from 'ant-design-vue';
+import { message } from 'ant-design-vue';
 import { 
   ClockCircleOutlined, CheckCircleOutlined, CloseCircleOutlined, 
   LeftOutlined, RightOutlined, FlagOutlined, FlagFilled,
   SendOutlined, AppstoreOutlined, UserOutlined, EyeOutlined,
   InfoCircleOutlined, SafetyOutlined, CheckCircleFilled, CloseCircleFilled
 } from '@ant-design/icons-vue';
+import { useExamTimer } from '@/composables/useExamTimer';
+import { useAntiCheat } from '@/composables/useAntiCheat';
+import { useExamProgress } from '@/composables/useExamProgress';
+import { useExamSubmission } from '@/composables/useExamSubmission';
+import { useExamAnalysis } from '@/composables/useExamAnalysis';
 
 const route = useRoute();
 const router = useRouter();
@@ -21,67 +26,142 @@ const submissionId = route.query.submissionId;
 
 const exam = ref(null);
 const questions = ref([]);
-const answers = ref({}); // { questionId: answer }
+const answers = ref({});
 const flagged = ref(new Set());
 const currentIndex = ref(0);
 const loading = ref(true);
-const timeLeft = ref(0);
-const timer = ref(null);
-const reminderSent = ref(false);
-
-const isAnalysis = computed(() => !!submissionId);
 const submissionData = ref(null);
 
-// Anti-cheating
-const tabSwitchCount = ref(0);
-
+const isAnalysis = computed(() => !!submissionId);
 const currentQuestion = computed(() => questions.value[currentIndex.value]);
 const totalScore = computed(() => questions.value.reduce((sum, q) => sum + (q.score || 0), 0));
 
+const forceSubmitRef = ref(null);
+
+const { timeLeft, formatTime, startTimer, stopTimer } = useExamTimer({
+  duration: computed(() => exam.value?.duration ?? 0),
+  onTimeout: () => forceSubmitRef.value?.(true),
+});
+
+const antiCheat = useAntiCheat({
+  examId,
+  isAnalysis,
+  timeLeft,
+  exam,
+  onForceSubmit: () => forceSubmitRef.value?.(true),
+});
+
+const progress = useExamProgress(
+  computed(() => examId),
+  computed(() => authStore.user?.id),
+  answers,
+  flagged,
+  isAnalysis
+);
+
+const { requestSubmit, forceSubmit } = useExamSubmission({
+  examId,
+  answers,
+  onBeforeSubmit: () => {
+    stopTimer();
+    antiCheat.cleanup();
+    progress.clear();
+  },
+  onSubmitted: () => {
+    router.push({ path: '/dashboard', query: { tab: 'scores' } });
+  },
+});
+forceSubmitRef.value = forceSubmit;
+
+const analysis = useExamAnalysis({ questions, answers, submissionData, exam });
+
+const videoRef = antiCheat.videoRef;
+const tabSwitchCount = antiCheat.tabSwitchCount;
+
+/**
+ * Toggles the flagged state for the currently displayed question and
+ * immediately persists the progress snapshot.
+ * @returns {void}
+ */
+const toggleFlag = () => {
+  const qId = currentQuestion.value.question.id;
+  if (flagged.value.has(qId)) {
+    flagged.value.delete(qId);
+  } else {
+    flagged.value.add(qId);
+  }
+  progress.save();
+};
+
+/**
+ * Jumps to the question at the given index in the navigator grid.
+ * @param {number} index - Zero-based question index.
+ * @returns {void}
+ */
+const jumpTo = (index) => {
+  currentIndex.value = index;
+};
+
+/**
+ * Advances to the next question if one exists.
+ * @returns {void}
+ */
+const nextQuestion = () => {
+  if (currentIndex.value < questions.value.length - 1) {
+    currentIndex.value++;
+  }
+};
+
+/**
+ * Goes back to the previous question if one exists.
+ * @returns {void}
+ */
+const prevQuestion = () => {
+  if (currentIndex.value > 0) {
+    currentIndex.value--;
+  }
+};
+
+/**
+ * Fetches exam data and questions. In analysis mode it loads the submission
+ * record and the associated exam; in exam mode it loads the exam and restores
+ * saved progress. After loading it initialises the timer and anti-cheat.
+ * @returns {Promise<void>}
+ */
 const fetchData = async () => {
   try {
     if (isAnalysis.value) {
-      // Analysis Mode
       const subRes = await getSubmission(submissionId);
       submissionData.value = subRes.data;
       exam.value = subRes.data.exam;
-      
+
       const qRes = await getExamQuestions(subRes.data.exam.id);
       questions.value = qRes.data;
-      
+
       if (submissionData.value.answers) {
-        submissionData.value.answers.forEach(sa => {
-          const qId = sa.question.id || sa.question; 
+        submissionData.value.answers.forEach((sa) => {
+          const qId = sa.question.id || sa.question;
           answers.value[qId] = sa.studentAnswer;
         });
       }
     } else {
-      // Exam Mode
       const [examRes, qRes] = await Promise.all([
         getExam(examId),
-        getExamQuestions(examId)
+        getExamQuestions(examId),
       ]);
       exam.value = examRes.data;
       questions.value = qRes.data;
-      
-      // Check for saved progress
-      const saved = localStorage.getItem(`exam_progress_${examId}_${authStore.user?.id}`);
+
+      const saved = progress.restore();
       if (saved) {
-        try {
-          const { savedAnswers, savedFlagged } = JSON.parse(saved);
-          answers.value = savedAnswers || {};
-          flagged.value = new Set(savedFlagged || []);
-        } catch (e) {
-          console.error('Failed to restore progress', e);
-        }
+        answers.value = saved.savedAnswers;
+        flagged.value = new Set(saved.savedFlagged);
       }
 
-      timeLeft.value = exam.value.duration * 60; // seconds
       startTimer();
-      
-      document.addEventListener('visibilitychange', handleVisibilityChange);
+      antiCheat.initVisibilityGuard();
       if (exam.value.enableCamera) {
-          initCamera();
+        await antiCheat.initCamera();
       }
     }
   } catch (e) {
@@ -93,257 +173,17 @@ const fetchData = async () => {
   }
 };
 
-const startTimer = () => {
-  timer.value = setInterval(() => {
-    if (timeLeft.value > 0) {
-      timeLeft.value--;
-      
-      // 5-minute reminder
-      if (timeLeft.value <= 300 && !reminderSent.value) {
-        notification.warning({
-          message: '考试提醒',
-          description: '距离考试结束还有不到 5 分钟，请妥善安排答题进度并及时交卷。',
-          duration: 10,
-        });
-        reminderSent.value = true;
-      }
-    } else {
-      clearInterval(timer.value);
-      handleSubmit(true);
-    }
-  }, 1000);
-};
-
-const formatTime = (seconds) => {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}:${s < 10 ? '0' + s : s}`;
-};
-
-// Auto-save progress
-watch(answers, (newVal) => {
-  if (!isAnalysis.value && exam.value) {
-    localStorage.setItem(`exam_progress_${examId}_${authStore.user?.id}`, JSON.stringify({
-      savedAnswers: newVal,
-      savedFlagged: Array.from(flagged.value)
-    }));
-  }
-}, { deep: true });
-
-const toggleFlag = () => {
-  const qId = currentQuestion.value.question.id;
-  if (flagged.value.has(qId)) {
-    flagged.value.delete(qId);
-  } else {
-    flagged.value.add(qId);
-  }
-  // Also save flagged state
-  localStorage.setItem(`exam_progress_${examId}_${authStore.user?.id}`, JSON.stringify({
-    savedAnswers: answers.value,
-    savedFlagged: Array.from(flagged.value)
-  }));
-};
-
-const jumpTo = (index) => {
-  currentIndex.value = index;
-};
-
-const nextQuestion = () => {
-  if (currentIndex.value < questions.value.length - 1) {
-    currentIndex.value++;
-  }
-};
-
-const prevQuestion = () => {
-  if (currentIndex.value > 0) {
-    currentIndex.value--;
-  }
-};
-
-const handleSubmit = async (auto = false) => {
-  if (!auto) {
-    Modal.confirm({
-      title: '确认交卷',
-      content: '确定要提交试卷吗？提交前请检查是否还有遗漏。',
-      okText: '确认交卷',
-      cancelText: '继续检查',
-      onOk: async () => {
-        await doSubmit();
-      }
-    });
-  } else {
-    message.info('考试时间到，自动交卷');
-    await doSubmit();
-  }
-};
-
-const doSubmit = async () => {
-  try {
-    clearInterval(timer.value);
-    document.removeEventListener('visibilitychange', handleVisibilityChange);
-    
-    // Clean up local storage
-    localStorage.removeItem(`exam_progress_${examId}_${authStore.user?.id}`);
-
-    const finalAnswers = {};
-    Object.keys(answers.value).forEach(qId => {
-      const val = answers.value[qId];
-      finalAnswers[qId] = Array.isArray(val) ? val.sort().join(',') : val;
-    });
-
-    const res = await submitExam(examId, finalAnswers);
-    
-    Modal.success({
-      title: '交卷成功',
-      content: `您的考试得分：${res.data.score} 分。点击确定后将返回成绩单。`,
-      onOk: () => {
-        router.push({ path: '/dashboard', query: { tab: 'scores' } });
-      }
-    });
-    
-  } catch (e) {
-    message.error('提交失败');
-  }
-};
-
-const getCorrectAnswer = (qId) => {
-   if (!isAnalysis.value) return null;
-   const q = questions.value.find(i => i.question.id === qId);
-   if (exam.value && !exam.value.allowViewAnalysis) return '***';
-   return q ? q.question.answer : '';
-};
-
-const getAnalysis = (qId) => {
-   if (!isAnalysis.value) return null;
-   const q = questions.value.find(i => i.question.id === qId);
-   if (exam.value && !exam.value.allowViewAnalysis) return '教师设置了隐藏解析';
-   return q ? q.question.analysis : '';
-};
-
-const getTeacherComment = (qId) => {
-   if (!isAnalysis.value || !submissionData.value.answers) return null;
-   const sa = submissionData.value.answers.find(a => (a.question.id || a.question) === qId);
-   if (exam.value && !exam.value.allowViewAnalysis) return null;
-   return sa ? sa.teacherComment : null;
-};
-
-const getQuestionScore = (qId) => {
-   if (!isAnalysis.value || !submissionData.value.answers) return 0;
-   const sa = submissionData.value.answers.find(a => (a.question.id || a.question) === qId);
-   return sa ? sa.score : 0;
-};
-
-const isCorrect = (qId) => {
-   if (!isAnalysis.value) return false;
-   const studentAns = answers.value[qId];
-   const correctAns = getCorrectAnswer(qId);
-   return studentAns === correctAns;
-};
-
-const videoRef = ref(null);
-const stream = ref(null);
-
-const initCamera = async () => {
-  try {
-    stream.value = await navigator.mediaDevices.getUserMedia({ video: true });
-    if (videoRef.value) {
-      videoRef.value.srcObject = stream.value;
-    }
-  } catch (e) {
-    message.warning('无法访问摄像头，无法进行智能监考');
-  }
-};
-
-const handleVisibilityChange = () => {
-  if (document.hidden && !isAnalysis.value && timeLeft.value > 0 && exam.value) {
-    recordCheatingEvent('TAB_SWITCH', 'Student switched tab/minimized window');
-    
-    if (exam.value.allowTabSwitch === false) {
-        tabSwitchCount.value++;
-        const limit = exam.value.tabSwitchLimit || 3;
-        
-        if (tabSwitchCount.value >= limit) {
-            Modal.error({
-                title: '考试由于严重违规已强制结束',
-                content: `由于您切屏次数达到上限 (${limit} 次)，系统已自动交卷。`,
-                onOk: () => handleSubmit(true)
-            });
-        } else {
-            Modal.warning({
-                title: '警告：检测到切屏行为',
-                content: `您已切出考试界面 ${tabSwitchCount.value} 次！限制次数为 ${limit} 次，超出后将自动交卷。`,
-                centered: true,
-            });
-        }
-    }
-  }
-};
-
-const recordCheatingEvent = async (type, detail) => {
-    try {
-        await recordCheating(examId, { type, detail });
-    } catch (e) {
-        console.error('Failed to record cheating event', e);
-    }
-};
-
-const handleCopyPaste = (e) => {
-    e.preventDefault();
-    recordCheatingEvent('LOCKDOWN_VIOLATION', `Attempted ${e.type} operation`);
-    message.warning('为了考试公平，系统已禁用复制、粘贴和剪切功能');
-};
-
-const initLockdown = () => {
-    const canvas = document.querySelector('.question-canvas');
-    if (canvas) {
-        canvas.addEventListener('copy', handleCopyPaste);
-        canvas.addEventListener('paste', handleCopyPaste);
-        canvas.addEventListener('cut', handleCopyPaste);
-        canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-    }
-};
-
-const snapshotInterval = ref(null);
-const takeSnapshot = () => {
-    if (!videoRef.value || !stream.value) return;
-    
-    const canvas = document.createElement('canvas');
-    canvas.width = 320;
-    canvas.height = 240;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(videoRef.value, 0, 0, 320, 240);
-    
-    // In a real app, we'd upload this blob. For now, we log the event.
-    recordCheatingEvent('SNAPSHOT', 'Periodic camera snapshot captured');
-};
-
 onMounted(() => {
   fetchData().then(() => {
-      // Initialize lockdown after data is loaded and DOM is ready
-      nextTick(() => {
-          initLockdown();
-          if (!isAnalysis.value && exam.value?.enableCamera) {
-              snapshotInterval.value = setInterval(takeSnapshot, 5 * 60 * 1000); // Every 5 mins
-          }
-      });
+    nextTick(() => {
+      if (!isAnalysis.value) {
+        antiCheat.initLockdown();
+        if (exam.value?.enableCamera) {
+          antiCheat.startSnapshots();
+        }
+      }
+    });
   });
-});
-
-onUnmounted(() => {
-  clearInterval(timer.value);
-  clearInterval(snapshotInterval.value);
-  document.removeEventListener('visibilitychange', handleVisibilityChange);
-  
-  const canvas = document.querySelector('.question-canvas');
-  if (canvas) {
-      canvas.removeEventListener('copy', handleCopyPaste);
-      canvas.removeEventListener('paste', handleCopyPaste);
-      canvas.removeEventListener('cut', handleCopyPaste);
-  }
-
-  if (stream.value) {
-    stream.value.getTracks().forEach(track => track.stop());
-  }
 });
 </script>
 
@@ -379,7 +219,7 @@ onUnmounted(() => {
             <div class="user-id-badge">
                <UserOutlined /> {{ authStore.user?.fullName }} ({{ authStore.user?.username }})
             </div>
-            <a-button type="primary" danger shape="round" @click="handleSubmit(false)" v-if="!isAnalysis" class="finish-exam-btn">
+            <a-button type="primary" danger shape="round" @click="requestSubmit()" v-if="!isAnalysis" class="finish-exam-btn">
                提交试卷
             </a-button>
             <a-button shape="round" @click="router.push('/dashboard')" v-else>
@@ -507,37 +347,37 @@ onUnmounted(() => {
                <!-- Analysis View (Visible only during review) -->
                <div v-if="isAnalysis" class="prof-analysis-section">
                   <div class="analysis-header-row">
-                     <div class="judge-banner" :class="isCorrect(currentQuestion.question.id) ? 'correct' : 'wrong'">
-                        <CheckCircleFilled v-if="isCorrect(currentQuestion.question.id)" />
+                     <div class="judge-banner" :class="analysis.isCorrect(currentQuestion.question.id) ? 'correct' : 'wrong'">
+                        <CheckCircleFilled v-if="analysis.isCorrect(currentQuestion.question.id)" />
                         <CloseCircleFilled v-else />
-                        <span>{{ isCorrect(currentQuestion.question.id) ? '回答正确' : '回答错误' }}</span>
+                        <span>{{ analysis.isCorrect(currentQuestion.question.id) ? '回答正确' : '回答错误' }}</span>
                      </div>
                      <div class="analysis-stat-info">
-                        本题得分: <span class="score-num">{{ getQuestionScore(currentQuestion.question.id) }}</span> / {{ currentQuestion.score }}
+                        本题得分: <span class="score-num">{{ analysis.getQuestionScore(currentQuestion.question.id) }}</span> / {{ currentQuestion.score }}
                      </div>
                   </div>
                   
                   <div class="analysis-details-grid">
                      <div class="detail-col">
                         <div class="detail-label">我的作答</div>
-                        <div class="detail-val" :class="{ 'error-text': !isCorrect(currentQuestion.question.id) }">
+                        <div class="detail-val" :class="{ 'error-text': !analysis.isCorrect(currentQuestion.question.id) }">
                            {{ answers[currentQuestion.question.id] || '(未答)' }}
                         </div>
                      </div>
                      <div class="detail-col">
                         <div class="detail-label">正确答案</div>
-                        <div class="detail-val correct-text">{{ getCorrectAnswer(currentQuestion.question.id) }}</div>
+                        <div class="detail-val correct-text">{{ analysis.getCorrectAnswer(currentQuestion.question.id) }}</div>
                      </div>
                   </div>
 
-                  <div class="teacher-comment-box" v-if="getTeacherComment(currentQuestion.question.id)">
+                  <div class="teacher-comment-box" v-if="analysis.getTeacherComment(currentQuestion.question.id)">
                      <div class="comment-label">教师评语</div>
-                     <div class="comment-content">{{ getTeacherComment(currentQuestion.question.id) }}</div>
+                     <div class="comment-content">{{ analysis.getTeacherComment(currentQuestion.question.id) }}</div>
                   </div>
 
                   <div class="explanation-box">
                      <div class="exp-label">解析说明</div>
-                     <div class="exp-content">{{ getAnalysis(currentQuestion.question.id) || '暂无解析数据' }}</div>
+                     <div class="exp-content">{{ analysis.getAnalysis(currentQuestion.question.id) || '暂无解析数据' }}</div>
                   </div>
                </div>
             </div>

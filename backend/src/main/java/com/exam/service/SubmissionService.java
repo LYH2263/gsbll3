@@ -19,14 +19,16 @@ public class SubmissionService {
     private final QuestionRepository questionRepository;
     private final UserRepository userRepository;
     private final ExamQuestionRepository examQuestionRepository;
+    private final AutoGradingService autoGradingService;
 
-    public SubmissionService(SubmissionRepository submissionRepository, SubmissionAnswerRepository submissionAnswerRepository, ExamRepository examRepository, QuestionRepository questionRepository, UserRepository userRepository, ExamQuestionRepository examQuestionRepository) {
+    public SubmissionService(SubmissionRepository submissionRepository, SubmissionAnswerRepository submissionAnswerRepository, ExamRepository examRepository, QuestionRepository questionRepository, UserRepository userRepository, ExamQuestionRepository examQuestionRepository, AutoGradingService autoGradingService) {
         this.submissionRepository = submissionRepository;
         this.submissionAnswerRepository = submissionAnswerRepository;
         this.examRepository = examRepository;
         this.questionRepository = questionRepository;
         this.userRepository = userRepository;
         this.examQuestionRepository = examQuestionRepository;
+        this.autoGradingService = autoGradingService;
     }
 
     @Transactional
@@ -64,42 +66,7 @@ public class SubmissionService {
             answer.setQuestion(question);
             answer.setStudentAnswer(studentAnswerText);
             
-            // Auto grading for objective questions
-            int score = 0;
-            if ("SINGLE".equals(question.getType()) || "JUDGE".equals(question.getType())) {
-                if (studentAnswerText != null && studentAnswerText.equals(question.getAnswer())) {
-                    score = eq.getScore();
-                }
-            }
-            // Robust multi-choice logic (sort and compare)
-            else if ("MULTI".equals(question.getType())) {
-                if (studentAnswerText != null && question.getAnswer() != null) {
-                    List<String> userOpts = java.util.stream.Stream.of(studentAnswerText.split(",|\\s+"))
-                        .map(String::trim).sorted().collect(Collectors.toList());
-                    List<String> correctOpts = java.util.stream.Stream.of(question.getAnswer().split(",|\\s+"))
-                        .map(String::trim).sorted().collect(Collectors.toList());
-                    
-                    if (userOpts.equals(correctOpts)) {
-                        score = eq.getScore();
-                    }
-                }
-            }
-            // Keyword matching for short answer
-            else if ("SHORT".equals(question.getType())) {
-                 if (studentAnswerText != null && question.getAnswer() != null) {
-                     String[] keywords = question.getAnswer().split(";|\\s+"); // Assume keywords separated by ; or space
-                     int matches = 0;
-                     for (String keyword : keywords) {
-                         if (!keyword.isEmpty() && studentAnswerText.contains(keyword)) {
-                             matches++;
-                         }
-                     }
-                     if (keywords.length > 0) {
-                         // Proportional score
-                         score = (int) Math.round((double) matches / keywords.length * eq.getScore());
-                     }
-                 }
-            }
+            int score = autoGradingService.grade(question, studentAnswerText, eq.getScore());
             
             answer.setScore(score);
             totalScore += score;
