@@ -18,6 +18,7 @@ import GradeSubmissionModal from '@/components/GradeSubmissionModal.vue';
 import AutoGenerateModal from '@/components/AutoGenerateModal.vue';
 import ExamEditorModal from '@/components/ExamEditorModal.vue';
 import UserManagementView from '@/views/UserManagementView.vue';
+import IntegrityBoard from '@/components/IntegrityBoard.vue';
 import { getNotifications, markNotificationRead } from '@/api';
 import { notification, Button as AButton } from 'ant-design-vue';
 import SystemConfigView from '@/views/SystemConfigView.vue';
@@ -202,6 +203,15 @@ const showQuestionBank = (examId) => {
 
 const showAnalysis = (examId) => {
   router.push(`/exam/${examId}/analysis`);
+};
+
+// 第三轮 IG：教师诚信看板（只读聚合，默认 20 秒轮询，CFG-012）。
+const integrityVisible = ref(false);
+const integrityExamId = ref(null);
+const integrityPollSec = ref(20);
+const showIntegrity = (examId) => {
+  integrityExamId.value = examId;
+  integrityVisible.value = true;
 };
 
 const showEditor = (examId) => {
@@ -541,6 +551,8 @@ const userInitial = computed(() => {
                    <a-divider type="vertical" />
                     <a-button type="link" size="small" @click="showSubmissions(record.id)">阅卷中心</a-button>
                     <a-divider type="vertical" />
+                    <a-button type="link" size="small" @click="showIntegrity(record.id)">诚信看板</a-button>
+                    <a-divider type="vertical" />
                     <a-button type="link" size="small" @click="showEditor(record.id)">维护试卷</a-button>
                   </template>
                </template>
@@ -730,6 +742,22 @@ const userInitial = computed(() => {
       @success="handleAutoGenerateSuccess"
     />
     <ExamEditorModal v-if="currentExamId" v-model:open="editorVisible" :examId="currentExamId" @success="fetchData" />
+
+    <!-- Round 3: 教师诚信看板（IG-1 ~ IG-6），只读聚合，20s 轮询，可导出 CSV -->
+    <a-modal
+      v-model:open="integrityVisible"
+      title="诚信看板"
+      :footer="null"
+      width="860px"
+      destroyOnClose
+    >
+      <IntegrityBoard
+        v-if="integrityVisible && integrityExamId"
+        :examId="integrityExamId"
+        :pollSec="integrityPollSec"
+        @close="integrityVisible = false"
+      />
+    </a-modal>
 
     <!-- Teacher: Submissions Modal -->
     <a-modal v-model:open="submissionListVisible" title="提交记录" :footer="null" width="800px">

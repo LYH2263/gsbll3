@@ -46,6 +46,10 @@ public class Exam {
     private String targetAudience = "ALL"; // ALL, CUSTOM
     private String targetIds; // Comma separated user IDs or usernames
 
+    // Round 4 (SM): 考后结算标志。false 未结算 / true 已结算。
+    // 只标记收场状态，不改动任何学生得分或评语。
+    private Boolean settled = false;
+
     @ManyToOne
     @JoinColumn(name = "creator_id")
     private User creator;

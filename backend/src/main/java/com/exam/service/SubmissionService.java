@@ -19,25 +19,47 @@ public class SubmissionService {
     private final QuestionRepository questionRepository;
     private final UserRepository userRepository;
     private final ExamQuestionRepository examQuestionRepository;
+    private final AutoGradingService autoGradingService;
 
-    public SubmissionService(SubmissionRepository submissionRepository, SubmissionAnswerRepository submissionAnswerRepository, ExamRepository examRepository, QuestionRepository questionRepository, UserRepository userRepository, ExamQuestionRepository examQuestionRepository) {
+    public SubmissionService(SubmissionRepository submissionRepository, SubmissionAnswerRepository submissionAnswerRepository, ExamRepository examRepository, QuestionRepository questionRepository, UserRepository userRepository, ExamQuestionRepository examQuestionRepository, AutoGradingService autoGradingService) {
         this.submissionRepository = submissionRepository;
         this.submissionAnswerRepository = submissionAnswerRepository;
         this.examRepository = examRepository;
         this.questionRepository = questionRepository;
         this.userRepository = userRepository;
         this.examQuestionRepository = examQuestionRepository;
+        this.autoGradingService = autoGradingService;
     }
 
     @Transactional
     public Submission submitExam(Long examId, Map<Long, String> answers, String username) {
         User student = userRepository.findByUsername(username).orElseThrow();
         Exam exam = examRepository.findById(examId).orElseThrow();
-        
-        Submission submission = new Submission();
+
+        // Idempotency guard: if a SUBMITTED record already exists for this
+        // student+exam (e.g. teacher forced submission via the integrity board
+        // in round 3), return it instead of creating a duplicate.
+        java.util.Optional<Submission> existingSubmitted = submissionRepository
+                .findByExamIdAndStudentUsername(examId, username).stream()
+                .filter(s -> "SUBMITTED".equals(s.getState()))
+                .findFirst();
+        if (existingSubmitted.isPresent()) {
+            return existingSubmitted.get();
+        }
+
+        // Reuse the in-progress session created by heartbeat (round 2) when present,
+        // which preserves startTime/lastHeartbeatAt/cheatingLogs and avoids orphans.
+        Submission submission = submissionRepository
+                .findByExamIdAndStudentUsername(examId, username).stream()
+                .filter(s -> "IN_PROGRESS".equals(s.getState()))
+                .findFirst()
+                .orElseGet(Submission::new);
+
         submission.setExam(exam);
         submission.setStudent(student);
-        submission.setStartTime(LocalDateTime.now().minusMinutes(30)); // Mock start time
+        if (submission.getStartTime() == null) {
+            submission.setStartTime(LocalDateTime.now().minusMinutes(30)); // Backwards-compatible mock start time
+        }
         submission.setEndTime(LocalDateTime.now());
         submission.setState("SUBMITTED");
         
@@ -49,6 +71,13 @@ public class SubmissionService {
         submission.setExamTotalScore(examTotalScore);
 
         Map<Long, ExamQuestion> eqMap = examQuestions.stream().collect(Collectors.toMap(eq -> eq.getQuestion().getId(), eq -> eq));
+
+        // Clear any stale answers from the prior IN_PROGRESS session so the final
+        // answer set matches the submitted payload exactly.
+        if (submission.getId() != null && submission.getAnswers() != null) {
+            submissionAnswerRepository.deleteAll(submission.getAnswers());
+            submission.getAnswers().clear();
+        }
 
         submission = submissionRepository.save(submission);
 
@@ -64,42 +93,7 @@ public class SubmissionService {
             answer.setQuestion(question);
             answer.setStudentAnswer(studentAnswerText);
             
-            // Auto grading for objective questions
-            int score = 0;
-            if ("SINGLE".equals(question.getType()) || "JUDGE".equals(question.getType())) {
-                if (studentAnswerText != null && studentAnswerText.equals(question.getAnswer())) {
-                    score = eq.getScore();
-                }
-            }
-            // Robust multi-choice logic (sort and compare)
-            else if ("MULTI".equals(question.getType())) {
-                if (studentAnswerText != null && question.getAnswer() != null) {
-                    List<String> userOpts = java.util.stream.Stream.of(studentAnswerText.split(",|\\s+"))
-                        .map(String::trim).sorted().collect(Collectors.toList());
-                    List<String> correctOpts = java.util.stream.Stream.of(question.getAnswer().split(",|\\s+"))
-                        .map(String::trim).sorted().collect(Collectors.toList());
-                    
-                    if (userOpts.equals(correctOpts)) {
-                        score = eq.getScore();
-                    }
-                }
-            }
-            // Keyword matching for short answer
-            else if ("SHORT".equals(question.getType())) {
-                 if (studentAnswerText != null && question.getAnswer() != null) {
-                     String[] keywords = question.getAnswer().split(";|\\s+"); // Assume keywords separated by ; or space
-                     int matches = 0;
-                     for (String keyword : keywords) {
-                         if (!keyword.isEmpty() && studentAnswerText.contains(keyword)) {
-                             matches++;
-                         }
-                     }
-                     if (keywords.length > 0) {
-                         // Proportional score
-                         score = (int) Math.round((double) matches / keywords.length * eq.getScore());
-                     }
-                 }
-            }
+            int score = autoGradingService.grade(question, studentAnswerText, eq.getScore());
             
             answer.setScore(score);
             totalScore += score;

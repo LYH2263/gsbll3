@@ -84,6 +84,11 @@ export const autoGenerateExam = (examId, strategy) => api.post(`/exams/${examId}
 export const updateExamQuestion = (examId, questionId, data) => api.put(`/exams/${examId}/questions/${questionId}`, data);
 export const removeQuestionFromExam = (examId, questionId) => api.delete(`/exams/${examId}/questions/${questionId}`);
 export const recordCheating = (examId, data) => api.post(`/exams/${examId}/record-cheating`, data);
+export const sendHeartbeat = (examId, data) => api.post(`/exams/${examId}/heartbeat`, data);
+export const getIntegrityFeed = (examId) => api.get(`/exams/${examId}/integrity-feed`);
+export const exportIntegrityCsv = (examId) => api.get(`/exams/${examId}/integrity-feed/export`, { responseType: 'blob' });
+export const proctorForceSubmit = (examId, studentId) => api.post(`/exams/${examId}/proctor-force-submit`, { studentId });
+export const settleExamSession = (examId) => api.post(`/exams/${examId}/settle-session`);
 
 export const getNotifications = () => api.get('/notifications');
 export const markNotificationRead = (id) => api.post(`/notifications/${id}/read`);
