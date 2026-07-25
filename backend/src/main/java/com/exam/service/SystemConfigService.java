@@ -31,6 +31,8 @@ public class SystemConfigService {
             // Exam defaults
             defaultConfig.setDefaultDuration(60);
             defaultConfig.setTabSwitchLimit(3);
+            defaultConfig.setHeartbeatIntervalSec(15);
+            defaultConfig.setIntegrityPollSec(20);
             
             return systemConfigRepository.save(defaultConfig);
         }
@@ -51,6 +53,8 @@ public class SystemConfigService {
         current.setDefaultDuration(newConfig.getDefaultDuration());
         current.setTabSwitchLimit(newConfig.getTabSwitchLimit());
         current.setDefaultAntiCheat(newConfig.getDefaultAntiCheat());
+        current.setHeartbeatIntervalSec(newConfig.getHeartbeatIntervalSec());
+        current.setIntegrityPollSec(newConfig.getIntegrityPollSec());
         
         current.setSmtpHost(newConfig.getSmtpHost());
         current.setSmtpPort(newConfig.getSmtpPort());

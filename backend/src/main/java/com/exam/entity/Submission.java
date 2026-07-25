@@ -36,6 +36,14 @@ public class Submission {
     @Column(columnDefinition = "TEXT")
     private String cheatingLogs;
 
+    private LocalDateTime lastHeartbeatAt;
+
+    /** 第二轮心跳连续失败次数（服务端维护，整数；成功一次清零）。 */
+    private Integer heartbeatFailCount = 0;
+
+    /** 是否处于续考宽限中：0 否 / 1 是（整数标志，IG-DB-008）。 */
+    private Integer inGraceResume = 0;
+
     @OneToMany(mappedBy = "submission", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
     private List<SubmissionAnswer> answers;
 

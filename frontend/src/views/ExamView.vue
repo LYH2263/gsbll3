@@ -16,6 +16,7 @@ import { useAntiCheat } from '@/composables/useAntiCheat';
 import { useExamProgress } from '@/composables/useExamProgress';
 import { useExamSubmission } from '@/composables/useExamSubmission';
 import { useExamAnalysis } from '@/composables/useExamAnalysis';
+import { useExamHeartbeat } from '@/composables/useExamHeartbeat';
 
 const route = useRoute();
 const router = useRouter();
@@ -35,6 +36,7 @@ const submissionData = ref(null);
 const isAnalysis = computed(() => !!submissionId);
 const currentQuestion = computed(() => questions.value[currentIndex.value]);
 const totalScore = computed(() => questions.value.reduce((sum, q) => sum + (q.score || 0), 0));
+const totalQuestions = computed(() => questions.value.length);
 
 const forceSubmitRef = ref(null);
 
@@ -65,6 +67,7 @@ const { requestSubmit, forceSubmit } = useExamSubmission({
   onBeforeSubmit: () => {
     stopTimer();
     antiCheat.cleanup();
+    heartbeat.stop();
     progress.clear();
   },
   onSubmitted: () => {
@@ -73,10 +76,32 @@ const { requestSubmit, forceSubmit } = useExamSubmission({
 });
 forceSubmitRef.value = forceSubmit;
 
+const heartbeat = useExamHeartbeat({
+  examId,
+  answers,
+  totalQuestions,
+  tabSwitchCount: antiCheat.tabSwitchCount,
+  onForceSubmit: () => forceSubmit(true),
+  intervalSec: 15,
+});
+
 const analysis = useExamAnalysis({ questions, answers, submissionData, exam });
 
 const videoRef = antiCheat.videoRef;
 const tabSwitchCount = antiCheat.tabSwitchCount;
+const connState = heartbeat.connState;
+const inGrace = heartbeat.inGrace;
+const graceText = heartbeat.graceText;
+
+/**
+ * Returns a CSS-safe state class name for the heartbeat status bar.
+ * @returns {'connected'|'retrying'|'disconnected'}
+ */
+const connStateClass = computed(() => {
+  if (connState.value === '已连接') return 'connected';
+  if (connState.value === '重试中') return 'retrying';
+  return 'disconnected';
+});
 
 /**
  * Toggles the flagged state for the currently displayed question and
@@ -163,6 +188,7 @@ const fetchData = async () => {
       if (exam.value.enableCamera) {
         await antiCheat.initCamera();
       }
+      heartbeat.start();
     }
   } catch (e) {
     console.error(e);
@@ -278,6 +304,11 @@ onMounted(() => {
 
          <!-- Right Content: Question Content -->
          <a-layout-content class="prof-exam-content">
+            <div v-if="!isAnalysis" class="heartbeat-status-bar" :class="'state-' + connStateClass">
+              <span class="hb-dot"></span>
+              <span class="hb-text">{{ connState }}</span>
+              <span v-if="inGrace" class="hb-grace">{{ graceText }}</span>
+            </div>
             <div class="question-canvas" v-if="currentQuestion">
                <div class="q-scope-header">
                   <div class="q-type-label">
@@ -887,5 +918,48 @@ onMounted(() => {
 }
 :deep(.choice-text) {
   white-space: normal;
+}
+
+/* Heartbeat status bar — three Chinese states (UI-019): 已连接/重试中/已断线 */
+.heartbeat-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #f6ffed;
+  border: 1px solid #b7eb8f;
+  color: #389e0d;
+  padding: 8px 16px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.heartbeat-status-bar.state-retrying {
+  background: #fffbe6;
+  border-color: #ffe58f;
+  color: #d48806;
+}
+.heartbeat-status-bar.state-disconnected {
+  background: #fff1f0;
+  border-color: #ffa39e;
+  color: #cf1322;
+}
+.heartbeat-status-bar .hb-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.heartbeat-status-bar.state-connected .hb-dot {
+  animation: hb-pulse 1.4s ease-in-out infinite;
+}
+.heartbeat-status-bar .hb-grace {
+  margin-left: auto;
+  font-weight: 600;
+  color: inherit;
+}
+@keyframes hb-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(1.3); }
 }
 </style>

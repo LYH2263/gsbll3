@@ -35,11 +35,31 @@ public class SubmissionService {
     public Submission submitExam(Long examId, Map<Long, String> answers, String username) {
         User student = userRepository.findByUsername(username).orElseThrow();
         Exam exam = examRepository.findById(examId).orElseThrow();
-        
-        Submission submission = new Submission();
+
+        // Idempotency guard: if a SUBMITTED record already exists for this
+        // student+exam (e.g. teacher forced submission via the integrity board
+        // in round 3), return it instead of creating a duplicate.
+        java.util.Optional<Submission> existingSubmitted = submissionRepository
+                .findByExamIdAndStudentUsername(examId, username).stream()
+                .filter(s -> "SUBMITTED".equals(s.getState()))
+                .findFirst();
+        if (existingSubmitted.isPresent()) {
+            return existingSubmitted.get();
+        }
+
+        // Reuse the in-progress session created by heartbeat (round 2) when present,
+        // which preserves startTime/lastHeartbeatAt/cheatingLogs and avoids orphans.
+        Submission submission = submissionRepository
+                .findByExamIdAndStudentUsername(examId, username).stream()
+                .filter(s -> "IN_PROGRESS".equals(s.getState()))
+                .findFirst()
+                .orElseGet(Submission::new);
+
         submission.setExam(exam);
         submission.setStudent(student);
-        submission.setStartTime(LocalDateTime.now().minusMinutes(30)); // Mock start time
+        if (submission.getStartTime() == null) {
+            submission.setStartTime(LocalDateTime.now().minusMinutes(30)); // Backwards-compatible mock start time
+        }
         submission.setEndTime(LocalDateTime.now());
         submission.setState("SUBMITTED");
         
@@ -51,6 +71,13 @@ public class SubmissionService {
         submission.setExamTotalScore(examTotalScore);
 
         Map<Long, ExamQuestion> eqMap = examQuestions.stream().collect(Collectors.toMap(eq -> eq.getQuestion().getId(), eq -> eq));
+
+        // Clear any stale answers from the prior IN_PROGRESS session so the final
+        // answer set matches the submitted payload exactly.
+        if (submission.getId() != null && submission.getAnswers() != null) {
+            submissionAnswerRepository.deleteAll(submission.getAnswers());
+            submission.getAnswers().clear();
+        }
 
         submission = submissionRepository.save(submission);
 

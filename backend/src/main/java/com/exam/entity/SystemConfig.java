@@ -24,6 +24,8 @@ public class SystemConfig {
     private Integer defaultDuration; // in minutes
     private Integer tabSwitchLimit;
     private String defaultAntiCheat; // JSON or comma separated strategies
+    private Integer heartbeatIntervalSec; // 心跳间隔秒数，缺失或非正整数时回退 15
+    private Integer integrityPollSec; // 诚信看板刷新秒数，缺失或非正整数时回退 20
 
     // 邮件/短信配置 (Notification Config)
     private String smtpHost;
