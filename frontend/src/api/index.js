@@ -84,6 +84,16 @@ export const autoGenerateExam = (examId, strategy) => api.post(`/exams/${examId}
 export const updateExamQuestion = (examId, questionId, data) => api.put(`/exams/${examId}/questions/${questionId}`, data);
 export const removeQuestionFromExam = (examId, questionId) => api.delete(`/exams/${examId}/questions/${questionId}`);
 export const recordCheating = (examId, data) => api.post(`/exams/${examId}/record-cheating`, data);
+// 学生端考试心跳 (API-012 / HB-4)：请求 clientTs/tabSwitchCount/unansweredCount，响应 resumeToken/serverTs
+export const sendHeartbeat = (examId, data) => api.post(`/exams/${examId}/heartbeat`, data);
+// 教师诚信看板 (IG-API-016 / IG-2)：仅 TEACHER/ADMIN
+export const getIntegrityFeed = (examId) => api.get(`/exams/${examId}/integrity-feed`);
+// 诚信摘要导出 integrity-{examId}.csv (IG-EXPORT-005 / IG-6)
+export const exportIntegrityFeed = (examId) => api.get(`/exams/${examId}/integrity-export`, { responseType: 'blob' });
+// 教师强制结束该生考试 (IG-APP-074 / IG-5)：复用第一轮强制交卷入口
+export const proctorForceSubmit = (examId, username) => api.post(`/exams/${examId}/proctor-force-submit`, { username });
+// 考后结算 (SM-1)：仅 TEACHER/ADMIN，写收场状态并返回整数摘要
+export const settleSession = (examId) => api.post(`/exams/${examId}/settle-session`);
 
 export const getNotifications = () => api.get('/notifications');
 export const markNotificationRead = (id) => api.post(`/notifications/${id}/read`);

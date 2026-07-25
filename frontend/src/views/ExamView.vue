@@ -11,6 +11,7 @@ import {
 import { useExamTimer } from '@/composables/useExamTimer';
 import { useExamProgress } from '@/composables/useExamProgress';
 import { useAntiCheat } from '@/composables/useAntiCheat';
+import { useHeartbeat } from '@/composables/useHeartbeat';
 import { useExamSession } from '@/composables/useExamSession';
 
 const route = useRoute();
@@ -50,11 +51,33 @@ const {
   getCorrectAnswer, getAnalysis, getTeacherComment, getQuestionScore, isCorrect,
 } = session;
 
-onMounted(init);
+// Heartbeat + disconnect-resume (HB-1..HB-5). Forced submit reuses handleSubmit (APP-066);
+// progress restore stays in useExamProgress (APP-041); failure count is separate from切屏计数.
+const unansweredCount = computed(
+  () => questions.value.filter((q) => {
+    const a = answers.value[q.question.id];
+    return a === undefined || a === '' || (Array.isArray(a) && a.length === 0);
+  }).length
+);
+const heartbeat = useHeartbeat({
+  examId,
+  intervalSecRef: computed(() => configStore.heartbeatIntervalSec),
+  isAnalysis,
+  getTabSwitchCount: () => tabSwitchCount.value,
+  getUnansweredCount: () => unansweredCount.value,
+  onForceSubmit: handleSubmit,
+});
+const { status: hbStatus, graceText: hbGraceText } = heartbeat;
+
+onMounted(() => {
+  init();
+  heartbeat.start();
+});
 
 onUnmounted(() => {
   timer.stop();
   antiCheat.stopMonitoring();
+  heartbeat.stop();
 });
 </script>
 
@@ -143,6 +166,17 @@ onUnmounted(() => {
                <div class="exam-rules-mini">
                   <p><InfoCircleOutlined /> 系统检测到切屏将立即计入次数</p>
                   <p v-if="!exam.allowTabSwitch"><SafetyOutlined /> 切屏限制: {{ tabSwitchCount }} / {{ exam.tabSwitchLimit }}</p>
+               </div>
+
+               <!-- 心跳状态条：仅「已连接 / 重试中 / 已断线」三态中文 (UI-019) -->
+               <div v-if="!isAnalysis" class="heartbeat-bar" :class="{
+                     'hb-connected': hbStatus === '已连接',
+                     'hb-retrying': hbStatus === '重试中',
+                     'hb-disconnected': hbStatus === '已断线'
+                  }">
+                  <span class="hb-dot"></span>
+                  <span class="hb-label">连接状态：{{ hbStatus }}</span>
+                  <span class="hb-grace" v-if="hbGraceText">{{ hbGraceText }}</span>
                </div>
             </div>
          </a-layout-sider>
@@ -534,6 +568,34 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
 }
+
+/* Heartbeat status bar (UI-019 tri-state / UX-022 grace countdown) */
+.heartbeat-bar {
+  margin-top: 16px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid transparent;
+}
+.heartbeat-bar .hb-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.heartbeat-bar .hb-grace {
+  margin-left: auto;
+  font-weight: 600;
+}
+.hb-connected { background: #f6ffed; color: #389e0d; border-color: #b7eb8f; }
+.hb-connected .hb-dot { background: #52c41a; }
+.hb-retrying { background: #fffbe6; color: #d48806; border-color: #ffe58f; }
+.hb-retrying .hb-dot { background: #faad14; }
+.hb-disconnected { background: #fff1f0; color: #cf1322; border-color: #ffa39e; }
+.hb-disconnected .hb-dot { background: #f5222d; }
 
 /* Content Area Styles */
 .prof-exam-content {

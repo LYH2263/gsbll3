@@ -19,3 +19,13 @@ server:
 jwt:
   secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
   expiration: ${JWT_EXPIRATION:86400000}
+
+# 学生端考试心跳间隔（秒）。缺省 15；缺失或非正整数时回退 15 (SEED-007 / CFG-008)
+exam:
+  heartbeat:
+    interval:
+      sec: ${EXAM_HEARTBEAT_INTERVAL_SEC:15}
+  # 教师诚信看板轮询间隔（秒）。缺省 20；缺失或非正整数时回退 20 (IG-APP-004 / IG-CFG-012)
+  integrity:
+    poll:
+      sec: ${EXAM_INTEGRITY_POLL_SEC:20}

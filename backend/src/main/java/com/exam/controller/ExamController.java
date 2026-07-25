@@ -20,10 +20,14 @@ public class ExamController {
     
     private final ExamService examService;
     private final UserRepository userRepository;
+    private final com.exam.service.HeartbeatService heartbeatService;
+    private final com.exam.service.IntegrityService integrityService;
 
-    public ExamController(ExamService examService, UserRepository userRepository) {
+    public ExamController(ExamService examService, UserRepository userRepository, com.exam.service.HeartbeatService heartbeatService, com.exam.service.IntegrityService integrityService) {
         this.examService = examService;
         this.userRepository = userRepository;
+        this.heartbeatService = heartbeatService;
+        this.integrityService = integrityService;
     }
 
     @GetMapping
@@ -133,5 +137,85 @@ public class ExamController {
         String detail = body.get("detail");
         examService.recordCheatingEvent(examId, principal.getName(), type, detail);
         return ResponseEntity.ok().build();
+    }
+
+    /**
+     * Student exam heartbeat (API-012 fixed path; HB-4). Only STUDENT may call;
+     * TEACHER/ADMIN receive 403 (AUTH-004, enforced in {@link HeartbeatService}).
+     * Request fields are fixed to clientTs/tabSwitchCount/unansweredCount (APP-089)
+     * and the response to resumeToken/serverTs (API-042).
+     *
+     * @param examId  the exam id
+     * @param request the fixed heartbeat payload
+     * @param principal the authenticated caller
+     * @return heartbeat response with resume token and server timestamp
+     */
+    @PostMapping("/{examId}/heartbeat")
+    public ResponseEntity<com.exam.dto.HeartbeatResponse> heartbeat(
+            @PathVariable Long examId,
+            @RequestBody com.exam.dto.HeartbeatRequest request,
+            Principal principal) {
+        return ResponseEntity.ok(heartbeatService.handle(examId, principal.getName(), request));
+    }
+
+    /**
+     * Teacher integrity board feed (IG-2 / IG-API-016). TEACHER/ADMIN only;
+     * STUDENT gets 403 (IG-AUTH-007). Each item carries the fixed fields defined
+     * by IG-API-033.
+     *
+     * @param examId the exam id
+     * @return the per-student integrity feed
+     */
+    @GetMapping("/{examId}/integrity-feed")
+    @PreAuthorize("hasRole('TEACHER') or hasRole('ADMIN')")
+    public ResponseEntity<List<com.exam.dto.IntegrityFeedItem>> integrityFeed(@PathVariable Long examId) {
+        return ResponseEntity.ok(integrityService.getIntegrityFeed(examId));
+    }
+
+    /**
+     * Exports the integrity feed as {@code integrity-{examId}.csv} with a UTF-8
+     * BOM (IG-6 / IG-EXPORT-005). TEACHER/ADMIN only.
+     *
+     * @param examId the exam id
+     * @return CSV attachment
+     */
+    @GetMapping("/{examId}/integrity-export")
+    @PreAuthorize("hasRole('TEACHER') or hasRole('ADMIN')")
+    public ResponseEntity<byte[]> integrityExport(@PathVariable Long examId) {
+        byte[] data = integrityService.exportIntegrityCsv(examId);
+        return ResponseEntity.ok()
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=integrity-" + examId + ".csv")
+                .header(org.springframework.http.HttpHeaders.CONTENT_TYPE, "text/csv; charset=UTF-8")
+                .body(data);
+    }
+
+    /**
+     * Teacher force-ends a student's exam (IG-5 / IG-APP-074). Reuses the round-1
+     * locked submit entry and logs {@code PROCTOR_FORCE_SUBMIT} (IG-LOG-021).
+     * TEACHER/ADMIN only.
+     *
+     * @param examId the exam id
+     * @param body request body carrying the target {@code username}
+     * @return 200 with the finalized submission
+     */
+    @PostMapping("/{examId}/proctor-force-submit")
+    @PreAuthorize("hasRole('TEACHER') or hasRole('ADMIN')")
+    public ResponseEntity<com.exam.entity.Submission> proctorForceSubmit(
+            @PathVariable Long examId, @RequestBody Map<String, String> body) {
+        String username = body.get("username");
+        return ResponseEntity.ok(integrityService.proctorForceSubmit(examId, username, null));
+    }
+
+    /**
+     * Post-exam settlement (SM-1). TEACHER/ADMIN only; STUDENT gets 403. Writes
+     * only the exam closing state and returns the integer-only summary (SM-2/SM-3).
+     *
+     * @param examId the exam id to settle
+     * @return the settlement summary
+     */
+    @PostMapping("/{examId}/settle-session")
+    @PreAuthorize("hasRole('TEACHER') or hasRole('ADMIN')")
+    public ResponseEntity<com.exam.dto.SettlementSummary> settleSession(@PathVariable Long examId) {
+        return ResponseEntity.ok(integrityService.settleSession(examId));
     }
 }
