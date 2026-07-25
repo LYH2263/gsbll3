@@ -32,4 +32,12 @@ public class SystemConfig {
     private String smtpPass;
     private String smsApiUrl;
     private String smsApiKey;
+
+    // 心跳间隔（秒），来自 exam.heartbeat.interval.sec，仅只读透出，不落库 (SEED-007 / CFG-008)
+    @Transient
+    private Integer heartbeatIntervalSec;
+
+    // 诚信看板轮询间隔（秒），来自 exam.integrity.poll.sec，仅只读透出，不落库 (IG-APP-004 / IG-CFG-012)
+    @Transient
+    private Integer integrityPollSec;
 }

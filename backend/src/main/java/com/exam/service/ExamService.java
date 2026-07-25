@@ -31,8 +31,9 @@ public class ExamService {
     private final com.exam.repository.SubmissionRepository submissionRepository;
     private final com.exam.repository.SubmissionAnswerRepository submissionAnswerRepository;
     private final NotificationService notificationService;
+    private final ExamRandomizer examRandomizer;
 
-    public ExamService(ExamRepository examRepository, QuestionRepository questionRepository, ExamQuestionRepository examQuestionRepository, UserRepository userRepository, com.exam.repository.SubmissionRepository submissionRepository, com.exam.repository.SubmissionAnswerRepository submissionAnswerRepository, NotificationService notificationService) {
+    public ExamService(ExamRepository examRepository, QuestionRepository questionRepository, ExamQuestionRepository examQuestionRepository, UserRepository userRepository, com.exam.repository.SubmissionRepository submissionRepository, com.exam.repository.SubmissionAnswerRepository submissionAnswerRepository, NotificationService notificationService, ExamRandomizer examRandomizer) {
         this.examRepository = examRepository;
         this.questionRepository = questionRepository;
         this.examQuestionRepository = examQuestionRepository;
@@ -40,6 +41,7 @@ public class ExamService {
         this.submissionRepository = submissionRepository;
         this.submissionAnswerRepository = submissionAnswerRepository;
         this.notificationService = notificationService;
+        this.examRandomizer = examRandomizer;
     }
 
     public List<Exam> getAllExams() {
@@ -105,35 +107,12 @@ public class ExamService {
     public List<ExamQuestion> getExamQuestions(Long examId) {
         Exam exam = examRepository.findById(examId).orElse(null);
         List<ExamQuestion> questions = examQuestionRepository.findByExamIdOrderBySequenceAsc(examId);
-        
+
         if (exam == null) return questions;
 
-        // Shuffle logic
+        // Per-student question/option randomization ("千人千卷") delegated to ExamRandomizer
         String currentUsername = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication().getName();
-        long seed = (long) currentUsername.hashCode() + examId;
-        java.util.Random random = new java.util.Random(seed);
-
-        if (Boolean.TRUE.equals(exam.getShuffleQuestions())) {
-            java.util.Collections.shuffle(questions, random);
-        }
-
-        if (Boolean.TRUE.equals(exam.getShuffleOptions())) {
-            com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-            for (ExamQuestion eq : questions) {
-                Question q = eq.getQuestion();
-                if (q.getOptions() != null && !q.getOptions().isEmpty()) {
-                    try {
-                        List<Map<String, Object>> options = mapper.readValue(q.getOptions(), new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {});
-                        java.util.Collections.shuffle(options, random);
-                        q.setOptions(mapper.writeValueAsString(options));
-                    } catch (Exception e) {
-                        // Log error or ignore
-                    }
-                }
-            }
-        }
-        
-        return questions;
+        return examRandomizer.randomizeForStudent(exam, questions, currentUsername);
     }
 
     public List<Question> getAllQuestions() {

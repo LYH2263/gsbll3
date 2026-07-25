@@ -17,6 +17,7 @@ import QuestionBankModal from '@/components/QuestionBankModal.vue';
 import GradeSubmissionModal from '@/components/GradeSubmissionModal.vue';
 import AutoGenerateModal from '@/components/AutoGenerateModal.vue';
 import ExamEditorModal from '@/components/ExamEditorModal.vue';
+import IntegrityBoardModal from '@/components/IntegrityBoardModal.vue';
 import UserManagementView from '@/views/UserManagementView.vue';
 import { getNotifications, markNotificationRead } from '@/api';
 import { notification, Button as AButton } from 'ant-design-vue';
@@ -202,6 +203,14 @@ const showQuestionBank = (examId) => {
 
 const showAnalysis = (examId) => {
   router.push(`/exam/${examId}/analysis`);
+};
+
+// 诚信看板 (IG-1)
+const integrityVisible = ref(false);
+const integrityExamId = ref(null);
+const showIntegrityBoard = (examId) => {
+  integrityExamId.value = examId;
+  integrityVisible.value = true;
 };
 
 const showEditor = (examId) => {
@@ -539,6 +548,8 @@ const userInitial = computed(() => {
                    <a-divider type="vertical" />
                    <a-button type="link" size="small" @click="showAnalysis(record.id)">数据分析</a-button>
                    <a-divider type="vertical" />
+                   <a-button type="link" size="small" @click="showIntegrityBoard(record.id)">诚信看板</a-button>
+                   <a-divider type="vertical" />
                     <a-button type="link" size="small" @click="showSubmissions(record.id)">阅卷中心</a-button>
                     <a-divider type="vertical" />
                     <a-button type="link" size="small" @click="showEditor(record.id)">维护试卷</a-button>
@@ -751,6 +762,12 @@ const userInitial = computed(() => {
       v-model:open="gradeVisible" 
       :submissionId="currentSubmissionId"
       @graded="onGraded"
+    />
+
+    <IntegrityBoardModal
+      v-model:open="integrityVisible"
+      :examId="integrityExamId"
+      @settled="fetchData"
     />
 
     </a-layout>

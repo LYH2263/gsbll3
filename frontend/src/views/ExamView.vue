@@ -1,16 +1,18 @@
 <script setup>
-import { ref, onMounted, onUnmounted, computed, watch } from 'vue';
+import { computed, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { getExam, getExamQuestions, submitExam, getSubmission, recordCheating } from '@/api';
 import { useAuthStore } from '@/stores/auth';
 import { useConfigStore } from '@/stores/config';
-import { message, Modal, notification } from 'ant-design-vue';
-import { 
-  ClockCircleOutlined, CheckCircleOutlined, CloseCircleOutlined, 
+import {
   LeftOutlined, RightOutlined, FlagOutlined, FlagFilled,
-  SendOutlined, AppstoreOutlined, UserOutlined, EyeOutlined,
+  AppstoreOutlined, UserOutlined, EyeOutlined,
   InfoCircleOutlined, SafetyOutlined, CheckCircleFilled, CloseCircleFilled
 } from '@ant-design/icons-vue';
+import { useExamTimer } from '@/composables/useExamTimer';
+import { useExamProgress } from '@/composables/useExamProgress';
+import { useAntiCheat } from '@/composables/useAntiCheat';
+import { useHeartbeat } from '@/composables/useHeartbeat';
+import { useExamSession } from '@/composables/useExamSession';
 
 const route = useRoute();
 const router = useRouter();
@@ -19,331 +21,63 @@ const configStore = useConfigStore();
 const examId = route.params.id;
 const submissionId = route.query.submissionId;
 
-const exam = ref(null);
-const questions = ref([]);
-const answers = ref({}); // { questionId: answer }
-const flagged = ref(new Set());
-const currentIndex = ref(0);
-const loading = ref(true);
-const timeLeft = ref(0);
-const timer = ref(null);
-const reminderSent = ref(false);
-
 const isAnalysis = computed(() => !!submissionId);
-const submissionData = ref(null);
 
-// Anti-cheating
-const tabSwitchCount = ref(0);
+// Local progress (answers/flags) persisted per exam & user
+const userIdRef = computed(() => authStore.user?.id);
+const progress = useExamProgress(examId, userIdRef);
+const { answers, flagged } = progress;
 
-const currentQuestion = computed(() => questions.value[currentIndex.value]);
-const totalScore = computed(() => questions.value.reduce((sum, q) => sum + (q.score || 0), 0));
+// Countdown timer; auto-submits when time runs out
+const timer = useExamTimer(() => handleSubmit(true));
+const { timeLeft, formatTime } = timer;
 
-const fetchData = async () => {
-  try {
-    if (isAnalysis.value) {
-      // Analysis Mode
-      const subRes = await getSubmission(submissionId);
-      submissionData.value = subRes.data;
-      exam.value = subRes.data.exam;
-      
-      const qRes = await getExamQuestions(subRes.data.exam.id);
-      questions.value = qRes.data;
-      
-      if (submissionData.value.answers) {
-        submissionData.value.answers.forEach(sa => {
-          const qId = sa.question.id || sa.question; 
-          answers.value[qId] = sa.studentAnswer;
-        });
-      }
-    } else {
-      // Exam Mode
-      const [examRes, qRes] = await Promise.all([
-        getExam(examId),
-        getExamQuestions(examId)
-      ]);
-      exam.value = examRes.data;
-      questions.value = qRes.data;
-      
-      // Check for saved progress
-      const saved = localStorage.getItem(`exam_progress_${examId}_${authStore.user?.id}`);
-      if (saved) {
-        try {
-          const { savedAnswers, savedFlagged } = JSON.parse(saved);
-          answers.value = savedAnswers || {};
-          flagged.value = new Set(savedFlagged || []);
-        } catch (e) {
-          console.error('Failed to restore progress', e);
-        }
-      }
+// Anti-cheat monitoring (tab-switch / lockdown / camera)
+const antiCheat = useAntiCheat({
+  examId,
+  exam: computed(() => session.exam.value),
+  isAnalysis,
+  timeLeft,
+  onForceSubmit: () => handleSubmit(true),
+});
+const { tabSwitchCount, videoRef } = antiCheat;
 
-      timeLeft.value = exam.value.duration * 60; // seconds
-      startTimer();
-      
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-      if (exam.value.enableCamera) {
-          initCamera();
-      }
-    }
-  } catch (e) {
-    console.error(e);
-    message.error('加载失败');
-    router.push('/dashboard');
-  } finally {
-    loading.value = false;
-  }
-};
+// Session orchestration: data loading, navigation, submit, analysis lookups
+const session = useExamSession({ examId, submissionId, router, progress, timer, antiCheat });
+const {
+  exam, questions, currentIndex, loading,
+  currentQuestion, totalScore,
+  init, toggleFlag, jumpTo, nextQuestion, prevQuestion, handleSubmit,
+  getCorrectAnswer, getAnalysis, getTeacherComment, getQuestionScore, isCorrect,
+} = session;
 
-const startTimer = () => {
-  timer.value = setInterval(() => {
-    if (timeLeft.value > 0) {
-      timeLeft.value--;
-      
-      // 5-minute reminder
-      if (timeLeft.value <= 300 && !reminderSent.value) {
-        notification.warning({
-          message: '考试提醒',
-          description: '距离考试结束还有不到 5 分钟，请妥善安排答题进度并及时交卷。',
-          duration: 10,
-        });
-        reminderSent.value = true;
-      }
-    } else {
-      clearInterval(timer.value);
-      handleSubmit(true);
-    }
-  }, 1000);
-};
-
-const formatTime = (seconds) => {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}:${s < 10 ? '0' + s : s}`;
-};
-
-// Auto-save progress
-watch(answers, (newVal) => {
-  if (!isAnalysis.value && exam.value) {
-    localStorage.setItem(`exam_progress_${examId}_${authStore.user?.id}`, JSON.stringify({
-      savedAnswers: newVal,
-      savedFlagged: Array.from(flagged.value)
-    }));
-  }
-}, { deep: true });
-
-const toggleFlag = () => {
-  const qId = currentQuestion.value.question.id;
-  if (flagged.value.has(qId)) {
-    flagged.value.delete(qId);
-  } else {
-    flagged.value.add(qId);
-  }
-  // Also save flagged state
-  localStorage.setItem(`exam_progress_${examId}_${authStore.user?.id}`, JSON.stringify({
-    savedAnswers: answers.value,
-    savedFlagged: Array.from(flagged.value)
-  }));
-};
-
-const jumpTo = (index) => {
-  currentIndex.value = index;
-};
-
-const nextQuestion = () => {
-  if (currentIndex.value < questions.value.length - 1) {
-    currentIndex.value++;
-  }
-};
-
-const prevQuestion = () => {
-  if (currentIndex.value > 0) {
-    currentIndex.value--;
-  }
-};
-
-const handleSubmit = async (auto = false) => {
-  if (!auto) {
-    Modal.confirm({
-      title: '确认交卷',
-      content: '确定要提交试卷吗？提交前请检查是否还有遗漏。',
-      okText: '确认交卷',
-      cancelText: '继续检查',
-      onOk: async () => {
-        await doSubmit();
-      }
-    });
-  } else {
-    message.info('考试时间到，自动交卷');
-    await doSubmit();
-  }
-};
-
-const doSubmit = async () => {
-  try {
-    clearInterval(timer.value);
-    document.removeEventListener('visibilitychange', handleVisibilityChange);
-    
-    // Clean up local storage
-    localStorage.removeItem(`exam_progress_${examId}_${authStore.user?.id}`);
-
-    const finalAnswers = {};
-    Object.keys(answers.value).forEach(qId => {
-      const val = answers.value[qId];
-      finalAnswers[qId] = Array.isArray(val) ? val.sort().join(',') : val;
-    });
-
-    const res = await submitExam(examId, finalAnswers);
-    
-    Modal.success({
-      title: '交卷成功',
-      content: `您的考试得分：${res.data.score} 分。点击确定后将返回成绩单。`,
-      onOk: () => {
-        router.push({ path: '/dashboard', query: { tab: 'scores' } });
-      }
-    });
-    
-  } catch (e) {
-    message.error('提交失败');
-  }
-};
-
-const getCorrectAnswer = (qId) => {
-   if (!isAnalysis.value) return null;
-   const q = questions.value.find(i => i.question.id === qId);
-   if (exam.value && !exam.value.allowViewAnalysis) return '***';
-   return q ? q.question.answer : '';
-};
-
-const getAnalysis = (qId) => {
-   if (!isAnalysis.value) return null;
-   const q = questions.value.find(i => i.question.id === qId);
-   if (exam.value && !exam.value.allowViewAnalysis) return '教师设置了隐藏解析';
-   return q ? q.question.analysis : '';
-};
-
-const getTeacherComment = (qId) => {
-   if (!isAnalysis.value || !submissionData.value.answers) return null;
-   const sa = submissionData.value.answers.find(a => (a.question.id || a.question) === qId);
-   if (exam.value && !exam.value.allowViewAnalysis) return null;
-   return sa ? sa.teacherComment : null;
-};
-
-const getQuestionScore = (qId) => {
-   if (!isAnalysis.value || !submissionData.value.answers) return 0;
-   const sa = submissionData.value.answers.find(a => (a.question.id || a.question) === qId);
-   return sa ? sa.score : 0;
-};
-
-const isCorrect = (qId) => {
-   if (!isAnalysis.value) return false;
-   const studentAns = answers.value[qId];
-   const correctAns = getCorrectAnswer(qId);
-   return studentAns === correctAns;
-};
-
-const videoRef = ref(null);
-const stream = ref(null);
-
-const initCamera = async () => {
-  try {
-    stream.value = await navigator.mediaDevices.getUserMedia({ video: true });
-    if (videoRef.value) {
-      videoRef.value.srcObject = stream.value;
-    }
-  } catch (e) {
-    message.warning('无法访问摄像头，无法进行智能监考');
-  }
-};
-
-const handleVisibilityChange = () => {
-  if (document.hidden && !isAnalysis.value && timeLeft.value > 0 && exam.value) {
-    recordCheatingEvent('TAB_SWITCH', 'Student switched tab/minimized window');
-    
-    if (exam.value.allowTabSwitch === false) {
-        tabSwitchCount.value++;
-        const limit = exam.value.tabSwitchLimit || 3;
-        
-        if (tabSwitchCount.value >= limit) {
-            Modal.error({
-                title: '考试由于严重违规已强制结束',
-                content: `由于您切屏次数达到上限 (${limit} 次)，系统已自动交卷。`,
-                onOk: () => handleSubmit(true)
-            });
-        } else {
-            Modal.warning({
-                title: '警告：检测到切屏行为',
-                content: `您已切出考试界面 ${tabSwitchCount.value} 次！限制次数为 ${limit} 次，超出后将自动交卷。`,
-                centered: true,
-            });
-        }
-    }
-  }
-};
-
-const recordCheatingEvent = async (type, detail) => {
-    try {
-        await recordCheating(examId, { type, detail });
-    } catch (e) {
-        console.error('Failed to record cheating event', e);
-    }
-};
-
-const handleCopyPaste = (e) => {
-    e.preventDefault();
-    recordCheatingEvent('LOCKDOWN_VIOLATION', `Attempted ${e.type} operation`);
-    message.warning('为了考试公平，系统已禁用复制、粘贴和剪切功能');
-};
-
-const initLockdown = () => {
-    const canvas = document.querySelector('.question-canvas');
-    if (canvas) {
-        canvas.addEventListener('copy', handleCopyPaste);
-        canvas.addEventListener('paste', handleCopyPaste);
-        canvas.addEventListener('cut', handleCopyPaste);
-        canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-    }
-};
-
-const snapshotInterval = ref(null);
-const takeSnapshot = () => {
-    if (!videoRef.value || !stream.value) return;
-    
-    const canvas = document.createElement('canvas');
-    canvas.width = 320;
-    canvas.height = 240;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(videoRef.value, 0, 0, 320, 240);
-    
-    // In a real app, we'd upload this blob. For now, we log the event.
-    recordCheatingEvent('SNAPSHOT', 'Periodic camera snapshot captured');
-};
+// Heartbeat + disconnect-resume (HB-1..HB-5). Forced submit reuses handleSubmit (APP-066);
+// progress restore stays in useExamProgress (APP-041); failure count is separate from切屏计数.
+const unansweredCount = computed(
+  () => questions.value.filter((q) => {
+    const a = answers.value[q.question.id];
+    return a === undefined || a === '' || (Array.isArray(a) && a.length === 0);
+  }).length
+);
+const heartbeat = useHeartbeat({
+  examId,
+  intervalSecRef: computed(() => configStore.heartbeatIntervalSec),
+  isAnalysis,
+  getTabSwitchCount: () => tabSwitchCount.value,
+  getUnansweredCount: () => unansweredCount.value,
+  onForceSubmit: handleSubmit,
+});
+const { status: hbStatus, graceText: hbGraceText } = heartbeat;
 
 onMounted(() => {
-  fetchData().then(() => {
-      // Initialize lockdown after data is loaded and DOM is ready
-      nextTick(() => {
-          initLockdown();
-          if (!isAnalysis.value && exam.value?.enableCamera) {
-              snapshotInterval.value = setInterval(takeSnapshot, 5 * 60 * 1000); // Every 5 mins
-          }
-      });
-  });
+  init();
+  heartbeat.start();
 });
 
 onUnmounted(() => {
-  clearInterval(timer.value);
-  clearInterval(snapshotInterval.value);
-  document.removeEventListener('visibilitychange', handleVisibilityChange);
-  
-  const canvas = document.querySelector('.question-canvas');
-  if (canvas) {
-      canvas.removeEventListener('copy', handleCopyPaste);
-      canvas.removeEventListener('paste', handleCopyPaste);
-      canvas.removeEventListener('cut', handleCopyPaste);
-  }
-
-  if (stream.value) {
-    stream.value.getTracks().forEach(track => track.stop());
-  }
+  timer.stop();
+  antiCheat.stopMonitoring();
+  heartbeat.stop();
 });
 </script>
 
@@ -432,6 +166,17 @@ onUnmounted(() => {
                <div class="exam-rules-mini">
                   <p><InfoCircleOutlined /> 系统检测到切屏将立即计入次数</p>
                   <p v-if="!exam.allowTabSwitch"><SafetyOutlined /> 切屏限制: {{ tabSwitchCount }} / {{ exam.tabSwitchLimit }}</p>
+               </div>
+
+               <!-- 心跳状态条：仅「已连接 / 重试中 / 已断线」三态中文 (UI-019) -->
+               <div v-if="!isAnalysis" class="heartbeat-bar" :class="{
+                     'hb-connected': hbStatus === '已连接',
+                     'hb-retrying': hbStatus === '重试中',
+                     'hb-disconnected': hbStatus === '已断线'
+                  }">
+                  <span class="hb-dot"></span>
+                  <span class="hb-label">连接状态：{{ hbStatus }}</span>
+                  <span class="hb-grace" v-if="hbGraceText">{{ hbGraceText }}</span>
                </div>
             </div>
          </a-layout-sider>
@@ -823,6 +568,34 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
 }
+
+/* Heartbeat status bar (UI-019 tri-state / UX-022 grace countdown) */
+.heartbeat-bar {
+  margin-top: 16px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid transparent;
+}
+.heartbeat-bar .hb-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.heartbeat-bar .hb-grace {
+  margin-left: auto;
+  font-weight: 600;
+}
+.hb-connected { background: #f6ffed; color: #389e0d; border-color: #b7eb8f; }
+.hb-connected .hb-dot { background: #52c41a; }
+.hb-retrying { background: #fffbe6; color: #d48806; border-color: #ffe58f; }
+.hb-retrying .hb-dot { background: #faad14; }
+.hb-disconnected { background: #fff1f0; color: #cf1322; border-color: #ffa39e; }
+.hb-disconnected .hb-dot { background: #f5222d; }
 
 /* Content Area Styles */
 .prof-exam-content {

@@ -42,6 +42,9 @@ public class Exam {
     private Boolean shuffleQuestions = false;
     private Boolean shuffleOptions = false;
 
+    // Post-exam settlement (SM-2)：仅收场状态标记，不影响任何学生得分/评语
+    private Boolean settled = false;
+
     // Targeting
     private String targetAudience = "ALL"; // ALL, CUSTOM
     private String targetIds; // Comma separated user IDs or usernames
