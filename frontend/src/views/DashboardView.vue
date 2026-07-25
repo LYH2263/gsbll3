@@ -17,6 +17,7 @@ import QuestionBankModal from '@/components/QuestionBankModal.vue';
 import GradeSubmissionModal from '@/components/GradeSubmissionModal.vue';
 import AutoGenerateModal from '@/components/AutoGenerateModal.vue';
 import ExamEditorModal from '@/components/ExamEditorModal.vue';
+import IntegrityBoardModal from '@/components/IntegrityBoardModal.vue';
 import UserManagementView from '@/views/UserManagementView.vue';
 import { getNotifications, markNotificationRead } from '@/api';
 import { notification, Button as AButton } from 'ant-design-vue';
@@ -101,6 +102,7 @@ const detailVisible = ref(false);
 const submissionListVisible = ref(false);
 const autoGenerateVisible = ref(false);
 const editorVisible = ref(false);
+const integrityVisible = ref(false);
 const publishVisible = ref(false);
 const gradeVisible = ref(false);
 const currentExamId = ref(null);
@@ -206,6 +208,11 @@ const showAnalysis = (examId) => {
 
 const showEditor = (examId) => {
   router.push(`/exam/${examId}/assemble`);
+};
+
+const showIntegrity = (examId) => {
+  currentExamId.value = examId;
+  integrityVisible.value = true;
 };
 
 const showSubmissions = async (examId) => {
@@ -541,6 +548,8 @@ const userInitial = computed(() => {
                    <a-divider type="vertical" />
                     <a-button type="link" size="small" @click="showSubmissions(record.id)">阅卷中心</a-button>
                     <a-divider type="vertical" />
+                    <a-button type="link" size="small" @click="showIntegrity(record.id)">诚信看板</a-button>
+                    <a-divider type="vertical" />
                     <a-button type="link" size="small" @click="showEditor(record.id)">维护试卷</a-button>
                   </template>
                </template>
@@ -730,6 +739,7 @@ const userInitial = computed(() => {
       @success="handleAutoGenerateSuccess"
     />
     <ExamEditorModal v-if="currentExamId" v-model:open="editorVisible" :examId="currentExamId" @success="fetchData" />
+    <IntegrityBoardModal v-if="currentExamId" v-model:open="integrityVisible" :examId="currentExamId" />
 
     <!-- Teacher: Submissions Modal -->
     <a-modal v-model:open="submissionListVisible" title="提交记录" :footer="null" width="800px">
