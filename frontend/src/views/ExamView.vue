@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
 import { useConfigStore } from '@/stores/config';
@@ -7,7 +7,8 @@ import { message } from 'ant-design-vue';
 import {
   LeftOutlined, RightOutlined, FlagOutlined, FlagFilled,
   AppstoreOutlined, UserOutlined, EyeOutlined,
-  InfoCircleOutlined, SafetyOutlined, CheckCircleFilled, CloseCircleFilled
+  InfoCircleOutlined, SafetyOutlined, CheckCircleFilled, CloseCircleFilled,
+  WifiOutlined
 } from '@ant-design/icons-vue';
 import { useExamProgress } from '@/composables/useExamProgress';
 import { useExamData } from '@/composables/useExamData';
@@ -15,6 +16,8 @@ import { useExamTimer } from '@/composables/useExamTimer';
 import { useExamAntiCheat } from '@/composables/useExamAntiCheat';
 import { useExamSubmission } from '@/composables/useExamSubmission';
 import { useExamAnalysis } from '@/composables/useExamAnalysis';
+import { useExamHeartbeat } from '@/composables/useExamHeartbeat';
+import { getSystemConfig } from '@/api';
 
 const route = useRoute();
 const router = useRouter();
@@ -52,7 +55,7 @@ const {
 const submission = useExamSubmission(
   examId,
   answers,
-  () => { stopTimer(); deactivateAntiCheat(); },
+  () => { stopTimer(); deactivateAntiCheat(); heartbeat.stop(); },
   clearStorage,
   () => router.push({ path: '/dashboard', query: { tab: 'scores' } })
 );
@@ -60,6 +63,31 @@ const submission = useExamSubmission(
 const {
   getCorrectAnswer, getAnalysis, getTeacherComment, getQuestionScore, isCorrect,
 } = useExamAnalysis(exam, questions, submissionData, isAnalysis, answers);
+
+// Heartbeat interval from system config (CFG-008 / SEED-007): default 15s, fallback on missing/invalid.
+const heartbeatIntervalSec = ref(15);
+
+const heartbeat = useExamHeartbeat(
+  examId,
+  answers,
+  computed(() => questions.value.length),
+  tabSwitchCount,
+  heartbeatIntervalSec,
+  (auto) => submission.handleSubmit(auto)
+);
+
+const heartbeatStatusText = computed(() => {
+  if (isAnalysis.value) return '';
+  if (heartbeat.connectionStatus.value === 'connected') return '已连接';
+  if (heartbeat.connectionStatus.value === 'retrying') return '重试中';
+  return '已断线';
+});
+
+const heartbeatStatusColor = computed(() => {
+  if (heartbeat.connectionStatus.value === 'connected') return '#52c41a';
+  if (heartbeat.connectionStatus.value === 'retrying') return '#faad14';
+  return '#ff4d4f';
+});
 
 const toggleFlag = () => {
   if (currentQuestion.value) {
@@ -74,6 +102,17 @@ onMounted(async () => {
     restoreFromStorage();
     startTimer(exam.value.duration * 60);
     activateAntiCheat();
+
+    // Load heartbeat interval from system config; fall back to 15 on any error (CFG-008).
+    try {
+      const cfgRes = await getSystemConfig();
+      const val = cfgRes.data?.heartbeatIntervalSec;
+      if (val && Number.isInteger(val) && val > 0) {
+        heartbeatIntervalSec.value = val;
+      }
+    } catch (_) { /* keep default 15 */ }
+
+    heartbeat.start();
   }
 });
 </script>
@@ -163,6 +202,13 @@ onMounted(async () => {
                <div class="exam-rules-mini">
                   <p><InfoCircleOutlined /> 系统检测到切屏将立即计入次数</p>
                   <p v-if="!exam.allowTabSwitch"><SafetyOutlined /> 切屏限制: {{ tabSwitchCount }} / {{ exam.tabSwitchLimit }}</p>
+                  <p v-if="!isAnalysis" class="hb-status-line">
+                    <WifiOutlined :style="{ color: heartbeatStatusColor }" />
+                    <span>网络状态：{{ heartbeatStatusText }}</span>
+                  </p>
+                  <p v-if="!isAnalysis && heartbeat.graceSecondsRemaining > 0" class="hb-grace">
+                    {{ heartbeat.graceDisplay }}
+                  </p>
                </div>
             </div>
          </a-layout-sider>
@@ -553,6 +599,10 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+.exam-rules-mini .hb-grace {
+  color: #d46b08;
+  font-weight: 600;
 }
 
 /* Content Area Styles */

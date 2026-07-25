@@ -25,9 +25,12 @@ public class Exam {
     
     private Integer duration; // in minutes
 
-    private String state; // DRAFT, PUBLISHED, ENDED
+    private String state; // DRAFT, PUBLISHED, ENDED, SETTLED
 
     private String coverUrl;
+
+    /** Post-exam settlement flag (SM-2). When true, the exam has been finalized by a teacher. */
+    private Boolean settled = false;
 
     // Security Settings
     private Boolean allowTabSwitch = true;

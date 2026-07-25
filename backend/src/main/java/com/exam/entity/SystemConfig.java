@@ -24,6 +24,8 @@ public class SystemConfig {
     private Integer defaultDuration; // in minutes
     private Integer tabSwitchLimit;
     private String defaultAntiCheat; // JSON or comma separated strategies
+    private Integer heartbeatIntervalSec; // Heartbeat interval in seconds (default 15)
+    private Integer integrityPollSec; // Integrity board refresh interval in seconds (default 20)
 
     // 邮件/短信配置 (Notification Config)
     private String smtpHost;

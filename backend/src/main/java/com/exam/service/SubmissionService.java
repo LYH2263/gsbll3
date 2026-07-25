@@ -53,10 +53,23 @@ public class SubmissionService {
         User student = userRepository.findByUsername(username).orElseThrow();
         Exam exam = examRepository.findById(examId).orElseThrow();
 
-        Submission submission = new Submission();
-        submission.setExam(exam);
-        submission.setStudent(student);
-        submission.setStartTime(LocalDateTime.now().minusMinutes(30));
+        // Reuse an existing IN_PROGRESS submission if one was created by heartbeat (HB-3 / RESUME-009).
+        // If none exists (e.g. direct submit without prior heartbeat), create a new record.
+        Submission submission = submissionRepository.findByExamIdAndStudentUsername(examId, username)
+                .stream()
+                .filter(s -> "IN_PROGRESS".equals(s.getState()))
+                .findFirst()
+                .orElse(null);
+
+        if (submission == null) {
+            submission = new Submission();
+            submission.setExam(exam);
+            submission.setStudent(student);
+            submission.setStartTime(LocalDateTime.now().minusMinutes(30));
+            submission.setTabSwitchCount(0);
+            submission.setHeartbeatFailCount(0);
+        }
+
         submission.setEndTime(LocalDateTime.now());
         submission.setState("SUBMITTED");
 

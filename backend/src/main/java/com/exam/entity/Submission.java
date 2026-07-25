@@ -36,6 +36,13 @@ public class Submission {
     @Column(columnDefinition = "TEXT")
     private String cheatingLogs;
 
+    // Heartbeat / resume fields (integer/string types per HB-6)
+    private Long lastHeartbeatTs;
+    private Integer heartbeatFailCount = 0;
+    private String resumeToken;
+    private Long lastClientTs;
+    private Integer unansweredCount;
+
     @OneToMany(mappedBy = "submission", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
     private List<SubmissionAnswer> answers;
 
